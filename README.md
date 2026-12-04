@@ -60,3 +60,5 @@ uv run --no-project --with requests --with websockets python examples/probe-cust
 ```
 
 Set `COMFY_API_KEY` for the Cloud test. It uses Comfy's documented [v1 WebSocket authentication](https://docs.comfy.org/development/cloud/openapi#websocket-connection). This tests worker-to-client delivery of a broadcast custom event. Native targeting by session ID and client-to-worker messages require separate checks.
+
+The native control received the matching custom event. On Comfy Platform release v2 (plugin commit `3f359c1`), the job succeeded with the editor enabled. Its output image confirmed the worker queued the custom event with the expected digest. A separately authenticated client connected to `wss://cloud.comfy.org/ws` before submission and received `status` and `feature_flags`. It observed zero matching custom events through ten seconds after completion. This test used the CLI sign-in as a bearer header and did not observe a browser tab with the deployment selected.
