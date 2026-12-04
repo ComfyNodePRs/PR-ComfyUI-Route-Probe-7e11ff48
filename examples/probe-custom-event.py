@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -12,9 +13,9 @@ import requests
 from websockets.sync.client import connect
 
 
-def run(deployment_id=None, token=None, *, local_port=8188, oauth=False):
+def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_reply=False, manual_payload=None):
     client_id = str(uuid.uuid4())
-    nonce = uuid.uuid4().hex
+    nonce = manual_payload if manual_payload is not None else uuid.uuid4().hex
     expected = hashlib.sha256(nonce.encode()).hexdigest()
     graph = json.loads(Path(__file__).with_name("job.json").read_text())["workflow"]
     graph["1"]["inputs"].update(operation="websocket_event", payload=nonce)
@@ -48,6 +49,27 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False):
         else:
             raise TimeoutError("Missing WebSocket feature_flags reply")
 
+        def editor_receipt(event):
+            data = event.get("data")
+            if (event.get("type") == "route_probe.ui_reply_received" and isinstance(data, dict)
+                    and data.get("sha256") == expected and isinstance(data.get("receipt"), str)
+                    and re.fullmatch("[0-9a-f]{32}", data["receipt"])):
+                print("Host received editor receipt:", data["receipt"], "digest:", expected, flush=True)
+                return True
+            return False
+
+        if manual_payload is not None:
+            print("Listening for the editor button. Expected digest:", expected, flush=True)
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                try:
+                    frame = ws.recv(timeout=1)
+                except TimeoutError:
+                    continue
+                if isinstance(frame, str) and editor_receipt(json.loads(frame)):
+                    return True
+            return False
+
         route = "/api/v2/jobs" if deployment_id else "/prompt"
         body = {"workflow": graph} if deployment_id else {"prompt": graph, "client_id": client_id}
         response = requests.post(base + route, headers=headers, json=body, timeout=30, allow_redirects=False)
@@ -55,7 +77,7 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False):
         job_id = response.json()["id" if deployment_id else "prompt_id"]
         print("Job", job_id, "expected event digest", expected, flush=True)
         deadline = time.monotonic() + 240
-        matched = finished = False
+        matched = finished = receipt = False
         next_poll = 0
         while time.monotonic() < deadline:
             try:
@@ -64,7 +86,9 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False):
                 frame = None
             if isinstance(frame, str):
                 event = json.loads(frame)
-                if event.get("type") == "route_probe.observed" and event.get("data") == {"sha256": expected}:
+                receipt = editor_receipt(event) or receipt
+                data = event.get("data")
+                if event.get("type") == "route_probe.observed" and isinstance(data, dict) and data.get("sha256") == expected:
                     matched = True
             if not finished and time.monotonic() >= next_poll:
                 path = "/api/v2/jobs/" if deployment_id else "/history/"
@@ -81,10 +105,10 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False):
                 elif state in ("error", "failed", "expired", "canceled"):
                     raise RuntimeError(f"Job {job_id}: {state}")
                 next_poll = time.monotonic() + 2
-            if finished and matched:
+            if finished and (receipt if ui_reply else matched):
                 break
-        print("Job succeeded:", finished, "matching custom event received:", matched)
-        return finished and matched
+        print("Job succeeded:", finished, "worker event at host:", matched, "editor receipt at host:", receipt)
+        return finished and (receipt if ui_reply else matched)
 
 
 if __name__ == "__main__":
@@ -92,5 +116,9 @@ if __name__ == "__main__":
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--deployment-id")
     target.add_argument("--local-port", type=int)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ui-reply", action="store_true", help="Require a receipt from an open probe editor")
+    mode.add_argument("--manual-payload", help="Listen for the editor button with this unique node payload, without submitting a job")
     args = parser.parse_args()
-    raise SystemExit(0 if run(args.deployment_id, os.environ.get("COMFY_API_KEY"), local_port=args.local_port) else 1)
+    raise SystemExit(0 if run(args.deployment_id, os.environ.get("COMFY_API_KEY"), local_port=args.local_port,
+                             ui_reply=args.ui_reply, manual_payload=args.manual_payload) else 1)

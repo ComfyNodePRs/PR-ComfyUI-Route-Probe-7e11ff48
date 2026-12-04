@@ -1,9 +1,11 @@
 from contextvars import ContextVar
 from hashlib import sha256
+import json
+import re
 
 import numpy as np
 import torch
-from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from PIL import Image, ImageDraw
 from server import PromptServer
 
@@ -12,6 +14,30 @@ HEADER = "X-Comfy-Route-Probe"
 _observed = ContextVar("route_probe_header", default="prompt hook only")
 _reply = ContextVar("route_probe_reply", default=None)
 ECHO_PATH = "/route-probe/echo"
+WEB_DIRECTORY = "./web"
+
+
+async def observe_editor_reply(request, response):
+    if request.path not in ("/ws", "/api/ws") or not isinstance(response, web.WebSocketResponse):
+        return
+    receive = response.receive
+
+    async def receive_with_probe(*args, **kwargs):
+        frame = await receive(*args, **kwargs)
+        if frame.type == WSMsgType.TEXT and len(frame.data) <= 512 and "route_probe.ui_reply" in frame.data:
+            try:
+                message = json.loads(frame.data)
+            except ValueError:
+                return frame
+            if isinstance(message, dict) and message.get("type") == "route_probe.ui_reply":
+                reply = message.get("data")
+                if (isinstance(reply, dict)
+                        and isinstance(reply.get("sha256"), str) and re.fullmatch("[0-9a-f]{64}", reply["sha256"])
+                        and isinstance(reply.get("receipt"), str) and re.fullmatch("[0-9a-f]{32}", reply["receipt"])):
+                    server.send_sync("route_probe.ui_reply_received", {"sha256": reply["sha256"], "receipt": reply["receipt"]})
+        return frame
+
+    response.receive = receive_with_probe
 
 
 def digest(payload):
@@ -116,6 +142,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {NODE_ID: "Route Probe"}
 
 server = getattr(PromptServer, "instance", None)
 if server is not None:
+    if not server.app.on_response_prepare.frozen:
+        server.app.on_response_prepare.append(observe_editor_reply)
     server.routes.post(ECHO_PATH)(echo)
     if not server.app.middlewares.frozen:
         server.app.middlewares.append(observe_prompt)

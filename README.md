@@ -62,3 +62,15 @@ uv run --no-project --with requests --with websockets python examples/probe-cust
 Set `COMFY_API_KEY` for the Cloud test. It uses Comfy's documented [v1 WebSocket authentication](https://docs.comfy.org/development/cloud/openapi#websocket-connection). This tests worker-to-client delivery of a broadcast custom event. Native targeting by session ID and client-to-worker messages require separate checks.
 
 The native control received the matching custom event. On Comfy Platform release v2 (plugin commit `3f359c1`), the job succeeded with the editor enabled. Its output image confirmed the worker queued the custom event with the expected digest. A separately authenticated client connected to `wss://cloud.comfy.org/ws` before submission and received `status` and `feature_flags`. It observed zero matching custom events through ten seconds after completion. This test used the CLI sign-in as a bearer header and did not observe a browser tab with the deployment selected.
+## Editor and host round trip
+
+Open an editor with this extension loaded. The browser console reports `[Route Probe] Editor listener ready`. The external client submits a job with a fresh payload and waits for a WebSocket receipt. The worker emits the payload digest. On receipt the editor generates a fresh random receipt ID and sends it over its Comfy socket. The worker forwards the digest and receipt as `route_probe.ui_reply_received`. Compare the ID in the editor console with the one printed by the external client.
+
+```powershell
+uv run --no-project --with requests --with websockets python examples/probe-custom-event.py --local-port 8188 --ui-reply
+uv run --no-project --with requests --with websockets python examples/probe-custom-event.py --deployment-id dep-<id> --ui-reply
+```
+
+To test the return direction independently, run the client with `--manual-payload <unique-text>` in place of `--ui-reply`. Set the Route Probe node's payload to that text and click **Send WS probe to host**. This sends a receipt without running a job. Both tests measure broadcast delivery. Session targeting and replay require their own checks.
+
+On private build release v2, the Comfy Cloud editor selected the deployment and submitted a probe job. The editor reported the custom event type, and on a subsequent editor submission an independent client on the same account received the matching digest on `wss://cloud.comfy.org/ws`. Cloud added `prompt_id` and `workflow_id` to the event data. With the same editor selected, a job submitted through the private deployment's v2 API succeeded, but the external socket received only `status` and `feature_flags` during that observation. Release v2 contained no editor listener or reply code.
