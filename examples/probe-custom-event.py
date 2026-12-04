@@ -13,12 +13,13 @@ import requests
 from websockets.sync.client import connect
 
 
-def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_reply=False, manual_payload=None):
+def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_reply=False, manual_payload=None,
+        in_flight=False):
     client_id = str(uuid.uuid4())
     nonce = manual_payload if manual_payload is not None else uuid.uuid4().hex
     expected = hashlib.sha256(nonce.encode()).hexdigest()
     graph = json.loads(Path(__file__).with_name("job.json").read_text())["workflow"]
-    graph["1"]["inputs"].update(operation="websocket_event", payload=nonce)
+    graph["1"]["inputs"].update(operation="await_editor_receipt" if in_flight else "websocket_event", payload=nonce)
     graph["2"]["inputs"]["filename_prefix"] = "route_probe_" + nonce
     headers = {}
     ws_headers = {}
@@ -101,14 +102,16 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_repl
                     state = result.get(job_id, {}).get("status", {}).get("status_str")
                 if state in ("success", "succeeded"):
                     finished = True
+                    if in_flight and not deployment_id:
+                        print("Worker result:", result[job_id]["outputs"]["1"]["route_probe_result"], flush=True)
                     deadline = min(deadline, time.monotonic() + 10)
                 elif state in ("error", "failed", "expired", "canceled"):
                     raise RuntimeError(f"Job {job_id}: {state}")
                 next_poll = time.monotonic() + 2
-            if finished and (receipt if ui_reply else matched):
+            if finished and (receipt if ui_reply or in_flight else matched):
                 break
         print("Job succeeded:", finished, "worker event at host:", matched, "editor receipt at host:", receipt)
-        return finished and (receipt if ui_reply else matched)
+        return finished and (receipt if ui_reply or in_flight else matched)
 
 
 if __name__ == "__main__":
@@ -118,7 +121,8 @@ if __name__ == "__main__":
     target.add_argument("--local-port", type=int)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ui-reply", action="store_true", help="Require a receipt from an open probe editor")
+    mode.add_argument("--in-flight", action="store_true", help="Keep the worker listening for the editor reply for up to 15 seconds")
     mode.add_argument("--manual-payload", help="Listen for the editor button with this unique node payload, without submitting a job")
     args = parser.parse_args()
     raise SystemExit(0 if run(args.deployment_id, os.environ.get("COMFY_API_KEY"), local_port=args.local_port,
-                             ui_reply=args.ui_reply, manual_payload=args.manual_payload) else 1)
+                             ui_reply=args.ui_reply, manual_payload=args.manual_payload, in_flight=args.in_flight) else 1)

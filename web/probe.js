@@ -31,5 +31,20 @@ app.registerExtension({
             sendReply(sha256);
         });
         button.serialize = false;
+        const echo = node.addWidget("button", "Test editor HTTP route", null, async () => {
+            const payload = crypto.randomUUID();
+            try {
+                const response = await api.fetchApi("/route-probe/echo", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ payload }),
+                });
+                const data = response.ok ? await response.json() : null;
+                console.info("[Route Probe] Editor HTTP", response.status, payload, data?.sha256 ?? "no digest");
+            } catch (error) {
+                console.info("[Route Probe] Editor HTTP failed", error.name);
+            }
+        });
+        echo.serialize = false;
     },
 });
