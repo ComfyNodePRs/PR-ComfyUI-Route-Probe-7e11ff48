@@ -38,3 +38,14 @@ Invoke-RestMethod "$base/prompt" -Method Post -Headers $headers -ContentType app
 The echo route returns the same digest and header observation as JSON. For the native workflow, inspect the saved image. For local v2, run the probe script against the proxy's base URL (usually `http://127.0.0.1:8189`). To test public route exposure independently on your deployment, send the echo request to its deployment URL with your bearer token; compare with a successful authenticated v2 job. A JSON echo with the expected digest is positive evidence. An authentication failure or a timeout is inconclusive.
 
 Verified with ComfyUI 0.47.2 and comfy-api-proxy 0.1.6 on Windows: the direct custom route returned HTTP 200 on the native port and 404 on the proxy port. A marked workflow sent to the proxy returned a PNG with no forwarded header and an HTTP 200 echo response from worker-local dispatch.
+
+## Native WebSocket check
+
+Run the client-side probe against the same origin the host would use. It connects to `/ws?clientId=...`, sends the native ComfyUI `feature_flags` message, and checks for both the matching session status and the server's reply. The script uses Python's `websockets` package. For a Platform deployment, set `COMFY_API_KEY` to a workspace key.
+
+```powershell
+uv run --no-project --with websockets python examples/probe-websocket.py http://127.0.0.1:8188
+uv run --no-project --with websockets python examples/probe-websocket.py https://dep-<id>.run.comfy.app
+```
+
+On the Route Probe v1 deployment, the public API origin returned HTTP 404 on the WebSocket upgrade with the Cloud editor both enabled and disabled. An authenticated v2 lookup of the same completed job returned HTTP 200 in both configurations. Local native ComfyUI returned HTTP 101 and completed the feature-flags exchange. These checks cover an external client connecting to the deployment API origin. The [Comfy Cloud editor](https://docs.comfy.org/development/deploy/cloud-custom-builds) has its own deployment selection.
