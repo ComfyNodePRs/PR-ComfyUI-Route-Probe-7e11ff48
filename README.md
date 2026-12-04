@@ -101,3 +101,15 @@ Use the same `--deployment-id` or `--local-port` arguments shown above. The host
 | Editor HTTP callback during an editor-submitted job | The handler returned HTTP 200 with the browser's receipt. Its per-process identifier differed from the worker's, and it reported no matching waiter. The executing worker timed out and neither external listener received the handler's custom acknowledgement. |
 
 Both timed receipt paths passed on native ComfyUI. The standard managed Comfy Cloud catalog had no `JKRouteProbe` entry and its workflow preflight rejected the graph. The hosted runs above used a Git-pinned private build with the deployment selected in the Cloud editor.
+
+### Trace a receipt
+
+The instrumented probe installs an aiohttp class-level receive hook and wraps the Comfy server's outgoing send method. The wrapper broadcasts probe events and preserves the original destination for other events. The worker logs the challenge digest, process ID, socket count at send time, receive callback and final wait result. After sending a raw reply, the browser queries the editor server's trace for that digest and logs which hooks are active there. A completed send records the local method returning. A matching receive record or receipt confirms delivery.
+
+### Test a reply carried by a second workflow
+
+1. Generate independent random 32-character lowercase hex strings for a pairing code and a challenge. Submit the sample workflow from the host with `operation=pair_offer`, the pairing code in `payload`, and the challenge in `proof`.
+2. Select the same deployment in the editor. Run a Route Probe → Save Image workflow with `operation=pair_pickup`, the same pairing code, and an empty proof. On a matching worker event the browser generates a receipt, changes the node to `pair_reply`, and fills the proof. Click **Run** again to return it.
+3. Listen for `route_probe.pair_reply` on the host. Independently submit `pair_check` with the pairing code and compare the resulting image's receipt against the one logged by the browser.
+
+This tests an editor-initiated pickup. Offers live for five minutes in the process that accepted them. A different worker or a restart can yield a missing offer. Production use across replicas or reconnects would require shared session state and a delivery policy.
