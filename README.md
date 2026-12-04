@@ -1,0 +1,38 @@
+# ComfyUI Route Probe
+
+Tests whether a ComfyUI worker receives an HTTP marker on a workflow submission. One custom node hashes a payload and renders its SHA-256 digest and a header observation into an image. The example uses the built-in SaveImage node, runs on CPU and requires no models.
+
+## Run on a Comfy Platform deployment
+
+Include `comfyui-route-probe` (publisher `jKaarlehto`) in a custom build, publish the build and deploy it. From PowerShell 7, with your workspace API key in `COMFY_API_KEY`, run:
+
+```powershell
+./examples/run-probe.ps1 -BaseUrl https://<deployment>.run.comfy.app -Payload hello
+```
+
+Open `route-probe.png`. The script sends `examples/job.json` to `POST /api/v2/jobs` with `X-Comfy-Route-Probe: probe`, polls for the result, and downloads the report. An image with the expected digest shows the custom node received the workflow input. The digest for `hello` starts with `2cf24dba` and ends with `938b9824`.
+
+| Report | Meaning |
+| --- | --- |
+| marker received | The native prompt request carried the exact marker. |
+| no marker | The worker saw a native prompt request without the marker value. |
+| prompt hook only | The prompt hook ran outside the observed native POST handler. Header forwarding is undetermined. |
+| hook not observed | The node ran without an observation from the prompt hook. Header forwarding is undetermined. |
+
+Use the supplied graph without setting the optional observation input. To force a fresh execution on a repeat test, change the payload. This measures one header at one hook. It does not install middleware on the platform gateway.
+
+## Native controls
+
+On a ComfyUI server with this package loaded, use the same test header on the custom route and the native job endpoint:
+
+```powershell
+$base = 'http://127.0.0.1:8188'
+$headers = @{'X-Comfy-Route-Probe' = 'probe'}
+Invoke-RestMethod "$base/route-probe/echo" -Method Post -Headers $headers -ContentType application/json -Body '{"payload":"hello"}'
+$graph = (Get-Content ./examples/job.json -Raw | ConvertFrom-Json).workflow
+Invoke-RestMethod "$base/prompt" -Method Post -Headers $headers -ContentType application/json -Body (@{prompt=$graph} | ConvertTo-Json -Depth 10)
+```
+
+The echo route returns the same digest and header observation as JSON. For the native workflow, inspect the saved image. For local v2, run the probe script against the proxy's base URL (usually `http://127.0.0.1:8189`). To test public route exposure independently on your deployment, send the echo request to its deployment URL with your bearer token; compare with a successful authenticated v2 job. A JSON echo with the expected digest is positive evidence. An authentication failure or a timeout is inconclusive.
+
+Verified with ComfyUI 0.47.2 and comfy-api-proxy 0.1.6 on Windows: native echo and native prompt received the marker; the v2 workflow returned a PNG with the expected digest and no marker.

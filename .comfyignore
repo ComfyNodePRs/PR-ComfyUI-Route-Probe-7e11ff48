@@ -1,0 +1,4 @@
+.git/
+.github/
+.local-work/
+__pycache__/

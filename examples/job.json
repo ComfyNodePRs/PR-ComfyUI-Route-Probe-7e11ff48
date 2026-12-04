@@ -1,0 +1,20 @@
+{
+  "workflow": {
+    "1": {
+      "class_type": "JKRouteProbe",
+      "inputs": {
+        "payload": "hello"
+      }
+    },
+    "2": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "1",
+          0
+        ],
+        "filename_prefix": "route_probe"
+      }
+    }
+  }
+}
