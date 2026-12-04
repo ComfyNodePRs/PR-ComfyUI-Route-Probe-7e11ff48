@@ -113,3 +113,7 @@ The instrumented probe installs an aiohttp class-level receive hook and wraps th
 3. Listen for `route_probe.pair_reply` on the host. Independently submit `pair_check` with the pairing code and compare the resulting image's receipt against the one logged by the browser.
 
 This tests an editor-initiated pickup. Offers live for five minutes in the process that accepted them. A different worker or a restart can yield a missing offer. Production use across replicas or reconnects would require shared session state and a delivery policy.
+
+On private release v6, the host submitted the offer via v2, and the Cloud editor picked it up and returned its own receipt in a second editor run. The external host received the receipt on the account WebSocket and verified the same value in an independent v2 check job's downloaded image. All four steps used the same worker instance.
+
+The raw WebSocket control on v6 still timed out. For an editor-submitted job the worker's send wrapper recorded one native socket and returned. Both the browser and the external host received the challenge. The browser sent a reply, then queried the editor plugin's HTTP trace. Both hooks were installed there, with zero native sockets at inspection and no matching receive. The executing worker also recorded no matching receive during its wait. The native local control passed with the same hook implementation.
