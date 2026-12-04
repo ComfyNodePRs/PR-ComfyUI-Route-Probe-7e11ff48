@@ -1,0 +1,96 @@
+"""Run a nonce through Route Probe and watch for its exact custom WebSocket event."""
+import argparse
+import hashlib
+import json
+import os
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlencode
+
+import requests
+from websockets.sync.client import connect
+
+
+def run(deployment_id=None, token=None, *, local_port=8188, oauth=False):
+    client_id = str(uuid.uuid4())
+    nonce = uuid.uuid4().hex
+    expected = hashlib.sha256(nonce.encode()).hexdigest()
+    graph = json.loads(Path(__file__).with_name("job.json").read_text())["workflow"]
+    graph["1"]["inputs"].update(operation="websocket_event", payload=nonce)
+    graph["2"]["inputs"]["filename_prefix"] = "route_probe_" + nonce
+    headers = {}
+    ws_headers = {}
+    query = {"clientId": client_id}
+    if deployment_id:
+        dep = uuid.UUID(deployment_id.removeprefix("dep-"))
+        base = f"https://dep-{dep}.run.comfy.app"
+        socket = "wss://cloud.comfy.org/ws"
+        if not token:
+            raise ValueError("Set COMFY_API_KEY")
+        headers["Authorization"] = "Bearer " + token
+        if oauth:
+            ws_headers.update(headers)
+        else:
+            query["token"] = token
+    else:
+        base = f"http://127.0.0.1:{local_port}"
+        socket = f"ws://127.0.0.1:{local_port}/ws"
+
+    with connect(socket + "?" + urlencode(query), additional_headers=ws_headers,
+                 open_timeout=10, close_timeout=2) as ws:
+        ws.send(json.dumps({"type": "feature_flags", "data": {}}))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            frame = ws.recv(timeout=max(0.01, deadline - time.monotonic()))
+            if isinstance(frame, str) and json.loads(frame).get("type") == "feature_flags":
+                break
+        else:
+            raise TimeoutError("Missing WebSocket feature_flags reply")
+
+        route = "/api/v2/jobs" if deployment_id else "/prompt"
+        body = {"workflow": graph} if deployment_id else {"prompt": graph, "client_id": client_id}
+        response = requests.post(base + route, headers=headers, json=body, timeout=30, allow_redirects=False)
+        response.raise_for_status()
+        job_id = response.json()["id" if deployment_id else "prompt_id"]
+        print("Job", job_id, "expected event digest", expected, flush=True)
+        deadline = time.monotonic() + 240
+        matched = finished = False
+        next_poll = 0
+        while time.monotonic() < deadline:
+            try:
+                frame = ws.recv(timeout=1)
+            except TimeoutError:
+                frame = None
+            if isinstance(frame, str):
+                event = json.loads(frame)
+                if event.get("type") == "route_probe.observed" and event.get("data") == {"sha256": expected}:
+                    matched = True
+            if not finished and time.monotonic() >= next_poll:
+                path = "/api/v2/jobs/" if deployment_id else "/history/"
+                reply = requests.get(base + path + job_id, headers=headers, timeout=15, allow_redirects=False)
+                reply.raise_for_status()
+                result = reply.json()
+                if deployment_id:
+                    state = result["status"]
+                else:
+                    state = result.get(job_id, {}).get("status", {}).get("status_str")
+                if state in ("success", "succeeded"):
+                    finished = True
+                    deadline = min(deadline, time.monotonic() + 10)
+                elif state in ("error", "failed", "expired", "canceled"):
+                    raise RuntimeError(f"Job {job_id}: {state}")
+                next_poll = time.monotonic() + 2
+            if finished and matched:
+                break
+        print("Job succeeded:", finished, "matching custom event received:", matched)
+        return finished and matched
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--deployment-id")
+    target.add_argument("--local-port", type=int)
+    args = parser.parse_args()
+    raise SystemExit(0 if run(args.deployment_id, os.environ.get("COMFY_API_KEY"), local_port=args.local_port) else 1)

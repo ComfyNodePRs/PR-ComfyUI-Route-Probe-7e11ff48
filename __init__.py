@@ -91,7 +91,7 @@ class RouteProbe:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"payload": ("STRING", {"default": "hello"})},
-                "optional": {"operation": (["observe", "echo"],),
+                "optional": {"operation": (["observe", "echo", "websocket_event"],),
                              "observation": ("STRING", {"default": "hook not observed"}),
                              "echo_result": ("STRING", {"default": "No dispatch observed"})}}
 
@@ -100,11 +100,14 @@ class RouteProbe:
     CATEGORY = "testing"
 
     def run(self, payload, operation="observe", observation="hook not observed", echo_result="No dispatch observed"):
+        if operation == "websocket_event":
+            server.send_sync("route_probe.observed", {"sha256": digest(payload)})
         report = Image.new("RGB", (580, 96), "#18252c")
         draw = ImageDraw.Draw(report)
         draw.text((10, 10), "SHA-256: " + digest(payload), fill="white")
         draw.text((10, 40), "Worker /prompt: " + observation, fill="white")
-        draw.text((10, 68), "Worker echo: " + echo_result, fill="white")
+        detail = "Queued route_probe.observed" if operation == "websocket_event" else "Worker echo: " + echo_result
+        draw.text((10, 68), detail, fill="white")
         return (torch.from_numpy(np.asarray(report, dtype=np.float32) / 255).unsqueeze(0),)
 
 

@@ -49,3 +49,14 @@ uv run --no-project --with websockets python examples/probe-websocket.py https:/
 ```
 
 On the Route Probe v1 deployment, the public API origin returned HTTP 404 on the WebSocket upgrade with the Cloud editor both enabled and disabled. An authenticated v2 lookup of the same completed job returned HTTP 200 in both configurations. Local native ComfyUI returned HTTP 101 and completed the feature-flags exchange. These checks cover an external client connecting to the deployment API origin. The [Comfy Cloud editor](https://docs.comfy.org/development/deploy/cloud-custom-builds) has its own deployment selection.
+
+## Worker custom event
+
+Operation `websocket_event` schedules a `route_probe.observed` event on the worker's native PromptServer. The event carries only a SHA-256 digest. The client generates a fresh nonce, opens the socket before submitting the workflow, and checks for the exact event name and digest through ten seconds after completion. The native control uses the local server socket and prompt API. The deployment test listens on the shared Cloud socket while submitting the job to the deployment's v2 URL. Each deployment test submits one billable job.
+
+```powershell
+uv run --no-project --with requests --with websockets python examples/probe-custom-event.py --local-port 8188
+uv run --no-project --with requests --with websockets python examples/probe-custom-event.py --deployment-id dep-<uuid>
+```
+
+Set `COMFY_API_KEY` for the Cloud test. It uses Comfy's documented [v1 WebSocket authentication](https://docs.comfy.org/development/cloud/openapi#websocket-connection). This tests worker-to-client delivery of a broadcast custom event. Native targeting by session ID and client-to-worker messages require separate checks.
