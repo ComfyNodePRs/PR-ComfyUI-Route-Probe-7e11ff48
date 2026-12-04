@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 import re
 from threading import Condition
+from uuid import uuid4
 
 import numpy as np
 import torch
@@ -18,20 +19,50 @@ ECHO_PATH = "/route-probe/echo"
 WEB_DIRECTORY = "./web"
 _receipt_changed = Condition()
 _pending = {}
+_instance = uuid4().hex
 
 
-def await_editor_receipt(payload):
+def await_editor_receipt(payload, http=False):
     key = digest(payload)
     with _receipt_changed:
         if key in _pending:
             raise ValueError("Use a unique payload for each concurrent receipt test")
         _pending[key] = None
         try:
-            server.send_sync("route_probe.observed", {"sha256": key})
+            event = "route_probe.http_challenge" if http else "route_probe.observed"
+            server.send_sync(event, {"sha256": key, "instance": _instance} if http else {"sha256": key})
             _receipt_changed.wait_for(lambda: _pending[key] is not None, timeout=15)
             return _pending[key] or "timeout"
         finally:
             del _pending[key]
+
+
+def record_receipt(key, receipt):
+    with _receipt_changed:
+        waiting = key in _pending
+        if waiting:
+            _pending[key] = receipt
+            _receipt_changed.notify_all()
+        return waiting
+
+
+def valid_receipt(reply):
+    return (isinstance(reply, dict)
+            and isinstance(reply.get("sha256"), str) and re.fullmatch("[0-9a-f]{64}", reply["sha256"])
+            and isinstance(reply.get("receipt"), str) and re.fullmatch("[0-9a-f]{32}", reply["receipt"]))
+
+
+async def editor_http_reply(request):
+    try:
+        reply = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest(text="Expected JSON")
+    if not valid_receipt(reply):
+        raise web.HTTPBadRequest(text="Expected a probe digest and receipt")
+    key, receipt = reply["sha256"], reply["receipt"]
+    result = {"sha256": key, "receipt": receipt, "instance": _instance, "waiting": record_receipt(key, receipt)}
+    server.send_sync("route_probe.http_receipt_seen", result)
+    return web.json_response(result)
 
 
 async def observe_editor_reply(request, response):
@@ -48,13 +79,8 @@ async def observe_editor_reply(request, response):
                 return frame
             if isinstance(message, dict) and message.get("type") == "route_probe.ui_reply":
                 reply = message.get("data")
-                if (isinstance(reply, dict)
-                        and isinstance(reply.get("sha256"), str) and re.fullmatch("[0-9a-f]{64}", reply["sha256"])
-                        and isinstance(reply.get("receipt"), str) and re.fullmatch("[0-9a-f]{32}", reply["receipt"])):
-                    with _receipt_changed:
-                        if reply["sha256"] in _pending:
-                            _pending[reply["sha256"]] = reply["receipt"]
-                            _receipt_changed.notify_all()
+                if valid_receipt(reply):
+                    record_receipt(reply["sha256"], reply["receipt"])
                     server.send_sync("route_probe.ui_reply_received", {"sha256": reply["sha256"], "receipt": reply["receipt"]})
         return frame
 
@@ -138,7 +164,7 @@ class RouteProbe:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"payload": ("STRING", {"default": "hello"})},
-                "optional": {"operation": (["observe", "echo", "websocket_event", "await_editor_receipt"],),
+                "optional": {"operation": (["observe", "echo", "websocket_event", "await_editor_receipt", "await_editor_http_receipt"],),
                              "observation": ("STRING", {"default": "hook not observed"}),
                              "echo_result": ("STRING", {"default": "No dispatch observed"})}}
 
@@ -149,16 +175,20 @@ class RouteProbe:
     def run(self, payload, operation="observe", observation="hook not observed", echo_result="No dispatch observed"):
         if operation == "websocket_event":
             server.send_sync("route_probe.observed", {"sha256": digest(payload)})
-        receipt = await_editor_receipt(payload) if operation == "await_editor_receipt" else None
-        report = Image.new("RGB", (580, 96), "#18252c")
+        receipt = None
+        if operation in ("await_editor_receipt", "await_editor_http_receipt"):
+            receipt = await_editor_receipt(payload, http=operation == "await_editor_http_receipt")
+        report = Image.new("RGB", (580, 122 if receipt else 96), "#18252c")
         draw = ImageDraw.Draw(report)
         draw.text((10, 10), "SHA-256: " + digest(payload), fill="white")
         draw.text((10, 40), "Worker /prompt: " + observation, fill="white")
         detail = "Queued route_probe.observed" if operation == "websocket_event" else "Worker echo: " + echo_result
         draw.text((10, 68), f"Worker received editor receipt: {receipt}" if receipt else detail, fill="white")
+        if receipt:
+            draw.text((10, 94), f"Worker instance: {_instance}", fill="white")
         result = (torch.from_numpy(np.asarray(report, dtype=np.float32) / 255).unsqueeze(0),)
         if receipt:
-            return {"ui": {"route_probe_result": [{"sha256": digest(payload), "receipt": receipt}]}, "result": result}
+            return {"ui": {"route_probe_result": [{"sha256": digest(payload), "receipt": receipt, "instance": _instance}]}, "result": result}
         return result
 
 
@@ -170,6 +200,7 @@ if server is not None:
     if not server.app.on_response_prepare.frozen:
         server.app.on_response_prepare.append(observe_editor_reply)
     server.routes.post(ECHO_PATH)(echo)
+    server.routes.post("/route-probe/editor-receipt")(editor_http_reply)
     if not server.app.middlewares.frozen:
         server.app.middlewares.append(observe_prompt)
     server.add_on_prompt_handler(mark_probe)

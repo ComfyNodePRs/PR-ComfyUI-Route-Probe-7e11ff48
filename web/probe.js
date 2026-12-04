@@ -19,6 +19,25 @@ app.registerExtension({
             console.info("[Route Probe] Editor received", detail.sha256);
             sendReply(detail.sha256);
         });
+        api.addEventListener("route_probe.http_challenge", async ({ detail }) => {
+            if (!/^[0-9a-f]{64}$/.test(detail?.sha256)) return;
+            const receipt = crypto.randomUUID().replaceAll("-", "");
+            console.info("[Route Probe] HTTP challenge", detail.sha256, "worker", detail.instance);
+            try {
+                const response = await api.fetchApi("/route-probe/editor-receipt", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ sha256: detail.sha256, receipt }),
+                });
+                const result = await response.json();
+                console.info("[Route Probe] HTTP receipt", response.status, receipt, "handler", result.instance, "waiting", result.waiting);
+            } catch (error) {
+                console.info("[Route Probe] HTTP receipt failed", error.name);
+            }
+        });
+        api.addEventListener("route_probe.http_receipt_seen", ({ detail }) => {
+            console.info("[Route Probe] HTTP handler event", detail.sha256, detail.receipt);
+        });
         console.info("[Route Probe] Editor listener ready");
     },
     nodeCreated(node) {

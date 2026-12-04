@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-route-probe"
-version = "0.4.0"
+version = "0.5.0"
 description = "Compare a custom HTTP route and a workflow job on ComfyUI."
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
