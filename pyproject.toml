@@ -9,5 +9,5 @@ license = {file = "LICENSE"}
 Repository = "https://github.com/jKaarlehto/ComfyUI-Route-Probe"
 
 [tool.comfy]
-PublisherId = "jKaarlehto"
+PublisherId = "jkaarlehto"
 DisplayName = "Route Probe"

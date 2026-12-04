@@ -3,13 +3,15 @@ from hashlib import sha256
 
 import numpy as np
 import torch
-from aiohttp import web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from PIL import Image, ImageDraw
 from server import PromptServer
 
 NODE_ID = "JKRouteProbe"
 HEADER = "X-Comfy-Route-Probe"
 _observed = ContextVar("route_probe_header", default="prompt hook only")
+_reply = ContextVar("route_probe_reply", default=None)
+ECHO_PATH = "/route-probe/echo"
 
 
 def digest(payload):
@@ -25,16 +27,53 @@ async def observe_prompt(request, handler):
     if request.method != "POST" or request.path not in ("/prompt", "/api/prompt"):
         return await handler(request)
     token = _observed.set(header_status(request))
+    reply_token = _reply.set(await dispatch_echo(request))
     try:
         return await handler(request)
     finally:
         _observed.reset(token)
+        _reply.reset(reply_token)
+
+
+async def dispatch_echo(request):
+    try:
+        body = await request.json()
+    except ValueError:
+        return None
+    graph = body.get("prompt") if isinstance(body, dict) else None
+    if not isinstance(graph, dict):
+        return None
+    for node_id, node in graph.items():
+        if not isinstance(node, dict) or node.get("class_type") != NODE_ID:
+            continue
+        args = node.get("inputs")
+        if not isinstance(args, dict) or args.get("operation") != "echo" or not isinstance(args.get("payload"), str):
+            continue
+        address = request.transport.get_extra_info("sockname") if request.transport else None
+        if not isinstance(address, tuple) or request.secure:
+            return node_id, "Plain TCP listener unavailable"
+        # Use the worker's bound port. The job cannot choose a URL, port or path.
+        url = f"http://127.0.0.1:{address[1]}{ECHO_PATH}"
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=3)) as client:
+                async with client.post(url, json={"payload": args["payload"]}, allow_redirects=False) as response:
+                    if response.status != 200:
+                        return node_id, f"HTTP {response.status}"
+                    result = await response.json()
+                    if isinstance(result, dict) and result.get("sha256") == digest(args["payload"]):
+                        return node_id, "HTTP 200 " + result["sha256"]
+                    return node_id, "Unexpected echo response"
+        except (ClientError, TimeoutError, ValueError) as exc:
+            return node_id, type(exc).__name__
+    return None
 
 
 def mark_probe(data):
-    for node in (data.get("prompt") or {}).values():
+    reply = _reply.get()
+    for node_id, node in (data.get("prompt") or {}).items():
         if isinstance(node, dict) and node.get("class_type") == NODE_ID and isinstance(node.get("inputs"), dict):
             node["inputs"]["observation"] = _observed.get()
+            node["inputs"]["echo_result"] = reply[1] if reply and reply[0] == node_id else "No dispatch observed"
     return data
 
 
@@ -52,17 +91,20 @@ class RouteProbe:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"payload": ("STRING", {"default": "hello"})},
-                "optional": {"observation": ("STRING", {"default": "hook not observed"})}}
+                "optional": {"operation": (["observe", "echo"],),
+                             "observation": ("STRING", {"default": "hook not observed"}),
+                             "echo_result": ("STRING", {"default": "No dispatch observed"})}}
 
     RETURN_TYPES = ("IMAGE",)
     FUNCTION = "run"
     CATEGORY = "testing"
 
-    def run(self, payload, observation="hook not observed"):
-        report = Image.new("RGB", (580, 76), "#18252c")
+    def run(self, payload, operation="observe", observation="hook not observed", echo_result="No dispatch observed"):
+        report = Image.new("RGB", (580, 96), "#18252c")
         draw = ImageDraw.Draw(report)
         draw.text((10, 10), "SHA-256: " + digest(payload), fill="white")
         draw.text((10, 40), "Worker /prompt: " + observation, fill="white")
+        draw.text((10, 68), "Worker echo: " + echo_result, fill="white")
         return (torch.from_numpy(np.asarray(report, dtype=np.float32) / 255).unsqueeze(0),)
 
 
@@ -71,7 +113,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {NODE_ID: "Route Probe"}
 
 server = getattr(PromptServer, "instance", None)
 if server is not None:
-    server.routes.post("/route-probe/echo")(echo)
+    server.routes.post(ECHO_PATH)(echo)
     if not server.app.middlewares.frozen:
         server.app.middlewares.append(observe_prompt)
     server.add_on_prompt_handler(mark_probe)

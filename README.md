@@ -19,7 +19,9 @@ Open `route-probe.png`. The script sends `examples/job.json` to `POST /api/v2/jo
 | prompt hook only | The prompt hook ran outside the observed native POST handler. Header forwarding is undetermined. |
 | hook not observed | The node ran without an observation from the prompt hook. Header forwarding is undetermined. |
 
-Use the supplied graph without setting the optional observation input. To force a fresh execution on a repeat test, change the payload. This measures one header at one hook. It does not install middleware on the platform gateway.
+The supplied graph also sets `operation` to `echo`. For the first marked probe node in the graph, middleware on the worker's native prompt POST sends its payload to the plugin's fixed `POST /route-probe/echo` route on the worker's loopback interface. The report's third line shows the HTTP result. `HTTP 200` with a matching digest proves a round trip through the custom route. `No dispatch observed` means this middleware path did not run for that node. A connection error can also mean the runtime has no plain HTTP listener on IPv4 loopback.
+
+Leave the observation and echo_result inputs unset. Change the payload between runs. This tests the worker's native middleware and listener; the public v2 response remains a job.
 
 ## Native controls
 
@@ -35,4 +37,4 @@ Invoke-RestMethod "$base/prompt" -Method Post -Headers $headers -ContentType app
 
 The echo route returns the same digest and header observation as JSON. For the native workflow, inspect the saved image. For local v2, run the probe script against the proxy's base URL (usually `http://127.0.0.1:8189`). To test public route exposure independently on your deployment, send the echo request to its deployment URL with your bearer token; compare with a successful authenticated v2 job. A JSON echo with the expected digest is positive evidence. An authentication failure or a timeout is inconclusive.
 
-Verified with ComfyUI 0.47.2 and comfy-api-proxy 0.1.6 on Windows: native echo and native prompt received the marker; the v2 workflow returned a PNG with the expected digest and no marker.
+Verified with ComfyUI 0.47.2 and comfy-api-proxy 0.1.6 on Windows: the direct custom route returned HTTP 200 on the native port and 404 on the proxy port. A marked workflow sent to the proxy returned a PNG with no forwarded header and an HTTP 200 echo response from worker-local dispatch.

@@ -3,7 +3,8 @@
     "1": {
       "class_type": "JKRouteProbe",
       "inputs": {
-        "payload": "hello"
+        "payload": "hello",
+        "operation": "echo"
       }
     },
     "2": {
