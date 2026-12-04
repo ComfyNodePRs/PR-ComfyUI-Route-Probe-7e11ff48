@@ -9,11 +9,39 @@ function sendReply(sha256) {
     }
     api.socket.send(JSON.stringify({ type: "route_probe.ui_reply", data: { sha256, receipt } }));
     console.info("[Route Probe] Editor sent", sha256, receipt);
+    setTimeout(async () => {
+        try {
+            const response = await api.fetchApi("/route-probe/trace", {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sha256 }),
+            });
+            console.info("[Route Probe] Editor server trace", sha256, response.status, JSON.stringify(await response.json()));
+        } catch (error) {
+            console.info("[Route Probe] Editor server trace unavailable", error.name);
+        }
+    }, 1500);
 }
 
 app.registerExtension({
     name: "RouteProbe.WebSocket",
     setup() {
+        api.addEventListener("route_probe.pair_pickup", async ({ detail }) => {
+            if (!/^[0-9a-f]{32}$/.test(detail?.challenge)) return;
+            for (const node of app.graph?._nodes ?? []) {
+                if (node.comfyClass !== "JKRouteProbe") continue;
+                const widget = name => node.widgets?.find(w => w.name === name);
+                if (widget("operation")?.value !== "pair_pickup" || !widget("proof")) continue;
+                const pair = widget("payload")?.value;
+                if (!/^[0-9a-f]{32}$/.test(pair)) continue;
+                const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pair)));
+                if (Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("") !== detail.sha256) continue;
+                const receipt = crypto.randomUUID().replaceAll("-", "");
+                widget("proof").value = detail.challenge + "." + receipt;
+                widget("operation").value = "pair_reply";
+                app.graph.setDirtyCanvas(true, true);
+                console.info("[Route Probe] Staged reply job", detail.sha256, detail.challenge, receipt);
+                break;
+            }
+        });
         api.addEventListener("route_probe.observed", ({ detail }) => {
             if (!/^[0-9a-f]{64}$/.test(detail?.sha256)) return;
             console.info("[Route Probe] Editor received", detail.sha256);
