@@ -13,8 +13,40 @@ import requests
 from websockets.sync.client import connect
 
 
+def watch_editor_job(ws, expected):
+    print("Watching an editor-submitted job. Expected digest:", expected, flush=True)
+    receipts = set()
+    worker_receipt = None
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        try:
+            frame = ws.recv(timeout=1)
+        except TimeoutError:
+            continue
+        if not isinstance(frame, str):
+            continue
+        event = json.loads(frame)
+        kind, data = event.get("type", ""), event.get("data")
+        if not isinstance(data, dict):
+            continue
+        if kind.startswith("route_probe.") and data.get("sha256") == expected:
+            print(kind, {k: data[k] for k in ("receipt", "instance", "waiting", "prompt_id") if k in data}, flush=True)
+            if kind in ("route_probe.ui_reply_received", "route_probe.http_receipt_seen"):
+                receipts.add(data.get("receipt"))
+        if kind == "executed":
+            for result in (data.get("output") or {}).get("route_probe_result", []):
+                if result.get("sha256") == expected:
+                    worker_receipt = result["receipt"]
+                    print("Executing worker:", result, flush=True)
+                    deadline = min(deadline, time.monotonic() + 5)
+        if worker_receipt and worker_receipt != "timeout" and worker_receipt in receipts:
+            return True
+    print("No matching worker receipt and WebSocket acknowledgement", flush=True)
+    return False
+
+
 def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_reply=False, manual_payload=None,
-        in_flight=False, http_reply=False):
+        in_flight=False, http_reply=False, watch_editor_payload=None):
     client_id = str(uuid.uuid4())
     nonce = manual_payload if manual_payload is not None else uuid.uuid4().hex
     expected = hashlib.sha256(nonce.encode()).hexdigest()
@@ -54,6 +86,9 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_repl
         else:
             raise TimeoutError("Missing WebSocket feature_flags reply")
 
+        if watch_editor_payload is not None:
+            return watch_editor_job(ws, hashlib.sha256(watch_editor_payload.encode()).hexdigest())
+
         def editor_receipt(event):
             data = event.get("data")
             kind = "route_probe.http_receipt_seen" if http_reply else "route_probe.ui_reply_received"
@@ -61,7 +96,7 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_repl
                     and data.get("sha256") == expected and isinstance(data.get("receipt"), str)
                     and re.fullmatch("[0-9a-f]{32}", data["receipt"])):
                 print("Host received editor receipt:", data["receipt"], "digest:", expected, flush=True)
-                return True
+                return not http_reply or data.get("waiting") is True
             return False
 
         if manual_payload is not None:
@@ -94,7 +129,8 @@ def run(deployment_id=None, token=None, *, local_port=8188, oauth=False, ui_repl
                 event = json.loads(frame)
                 receipt = editor_receipt(event) or receipt
                 data = event.get("data")
-                if event.get("type") == "route_probe.observed" and isinstance(data, dict) and data.get("sha256") == expected:
+                challenge = "route_probe.http_challenge" if http_reply else "route_probe.observed"
+                if event.get("type") == challenge and isinstance(data, dict) and data.get("sha256") == expected:
                     matched = True
             if not finished and time.monotonic() >= next_poll:
                 path = "/api/v2/jobs/" if deployment_id else "/history/"
@@ -132,7 +168,8 @@ if __name__ == "__main__":
     mode.add_argument("--in-flight", action="store_true", help="Keep the worker listening for the editor reply for up to 15 seconds")
     mode.add_argument("--http-reply", action="store_true", help="Send the editor reply to a fixed plugin HTTP route during the job")
     mode.add_argument("--manual-payload", help="Listen for the editor button with this unique node payload, without submitting a job")
+    mode.add_argument("--watch-editor-payload", help="Watch a timed editor-submitted job with this payload, without submitting a job")
     args = parser.parse_args()
     raise SystemExit(0 if run(args.deployment_id, os.environ.get("COMFY_API_KEY"), local_port=args.local_port,
                              ui_reply=args.ui_reply, manual_payload=args.manual_payload, in_flight=args.in_flight,
-                             http_reply=args.http_reply) else 1)
+                             http_reply=args.http_reply, watch_editor_payload=args.watch_editor_payload) else 1)

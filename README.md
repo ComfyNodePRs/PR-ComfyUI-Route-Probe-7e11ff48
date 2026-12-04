@@ -74,3 +74,30 @@ uv run --no-project --with requests --with websockets python examples/probe-cust
 To test the return direction independently, run the client with `--manual-payload <unique-text>` in place of `--ui-reply`. Set the Route Probe node's payload to that text and click **Send WS probe to host**. This sends a receipt without running a job. Both tests measure broadcast delivery. Session targeting and replay require their own checks.
 
 On private build release v2, the Comfy Cloud editor selected the deployment and submitted a probe job. The editor reported the custom event type, and on a subsequent editor submission an independent client on the same account received the matching digest on `wss://cloud.comfy.org/ws`. Cloud added `prompt_id` and `workflow_id` to the event data. With the same editor selected, a job submitted through the private deployment's v2 API succeeded, but the external socket received only `status` and `feature_flags` during that observation. Release v2 contained no editor listener or reply code.
+
+## Reproduce the hosted delivery checks
+
+Select the private deployment in the Cloud editor's **Run on** menu. Open the two-node probe graph and confirm the browser console shows `[Route Probe] Editor listener ready`.
+
+| Action | What to compare |
+| --- | --- |
+| Host runs `--in-flight` | A v2 job emits a digest, waits up to 15 seconds, and writes the received WebSocket receipt or `timeout` into its output image. Compare with the browser console. |
+| Editor runs `await_editor_receipt` | Start the external listener with `--watch-editor-payload <unique-text>`. Set the node payload to that text and run from the editor. Compare worker challenge, browser receipt, host frames, and the worker's final result. |
+| Editor clicks **Send WS probe to host** | Run the external listener with `--manual-payload <unique-text>` and use the same node payload. The editor logs the receipt it sent without queueing a job. |
+| Editor clicks **Test editor HTTP route** | Compare the returned HTTP status and SHA-256 with the digest of the random payload printed in the browser console. |
+| Editor runs `await_editor_http_receipt` | Start `--watch-editor-payload <unique-text>`. The editor answers the worker challenge with a POST to the plugin's fixed receipt route. Compare the random per-process IDs printed for the executing worker and the HTTP handler, the handler's `waiting` flag, and the worker's final receipt. |
+
+Use the same `--deployment-id` or `--local-port` arguments shown above. The host can initiate the HTTP-reply variant with `--http-reply`. Each timed test needs a fresh payload to avoid execution caching.
+
+### Results on Comfy Platform private releases v3–v5
+
+| Path exercised | Observed result |
+| --- | --- |
+| External host → private v2 job → worker-local HTTP echo | HTTP 200 inside the worker, with the expected digest in the job output. The public custom route returned 404 and the marked v2 request arrived at the worker without its custom header. |
+| Private deployment's Cloud editor → plugin HTTP route | The editor's `api.fetchApi` POST returned HTTP 200 and the expected digest without queueing a job. |
+| Editor-submitted job → worker custom event → editor and external host | Both received the challenge digest. Two independent account WebSocket listeners observed the same editor-originated challenge on release v5. |
+| Host-submitted private v2 job → editor and account WebSocket | The job succeeded. Neither listener surface observed its custom challenge. The v2 SSE stream returned job status, progress and output events on v4 and v5. |
+| Editor raw WebSocket → worker → host | The browser logged the receipt it sent. The waiting worker recorded a 15-second timeout and the host received no acknowledgement. The editor's independent send button on v3 also produced no acknowledgement. The private deployment's public native WS upgrade returned 404. |
+| Editor HTTP callback during an editor-submitted job | The handler returned HTTP 200 with the browser's receipt. Its per-process identifier differed from the worker's, and it reported no matching waiter. The executing worker timed out and neither external listener received the handler's custom acknowledgement. |
+
+Both timed receipt paths passed on native ComfyUI. The standard managed Comfy Cloud catalog had no `JKRouteProbe` entry and its workflow preflight rejected the graph. The hosted runs above used a Git-pinned private build with the deployment selected in the Cloud editor.
